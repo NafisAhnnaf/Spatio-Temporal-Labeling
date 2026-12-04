@@ -1,4 +1,5 @@
-// API helper — all calls go to NEXT_PUBLIC_API_URL (FastAPI backend)
+// API helper — production calls use the same-origin Next.js proxy so auth
+// cookies remain first-party even when the API is hosted on another domain.
 
 import type {
   BatchSpanOut,
@@ -11,7 +12,10 @@ import type {
   WorkspaceData,
 } from '@/lib/types';
 
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
+const CONFIGURED_API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
+const BASE = process.env.NODE_ENV === 'production' && /^https?:\/\//i.test(CONFIGURED_API_URL)
+  ? '/backend'
+  : CONFIGURED_API_URL;
 
 let _csrfToken: string | null = null;
 
