@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/AuthContext';
 import { listCompletedStems, exportBatchStemJson } from '@/lib/api';
 import { CompletedStemItem } from '@/lib/types';
+import WorkspaceShell from '@/components/WorkspaceShell';
 
 export default function CompletedStemsPage() {
   const router = useRouter();
@@ -56,28 +57,12 @@ export default function CompletedStemsPage() {
   }
 
   return (
-    <main style={{ maxWidth: 1200, margin: '0 auto', padding: '32px 20px', fontFamily: 'system-ui, sans-serif' }}>
-      {/* Top Header */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 24, flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 6 }}>
-            <button
-              onClick={() => router.push('/')}
-              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 13, padding: 0 }}
-            >
-              ← Dashboard
-            </button>
-            <span style={{ color: 'var(--border)' }}>/</span>
-            <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Completed Annotations</span>
-          </div>
-          <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ color: '#16a34a' }}>✓</span> Completed Stems
-          </h1>
-          <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '4px 0 0' }}>
-            Browse and inspect finalized, reviewer-approved stem annotations with full temporal graphs and matrices in read-only mode.
-          </p>
-        </div>
-
+    <WorkspaceShell title="Completed Stems">
+    <main className="workspace-page-content">
+      <div className="stems-page-toolbar">
+        <p className="dashboard-welcome" style={{ margin: 0 }}>
+          Browse finalized, reviewer-approved annotations in read-only mode.
+        </p>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <button
             onClick={() => router.push('/stems')}
@@ -111,18 +96,7 @@ export default function CompletedStemsPage() {
       )}
 
       {/* Search & Stats Bar */}
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: 12,
-        marginBottom: 16,
-        padding: '12px 16px',
-        background: 'var(--surface)',
-        border: '1px solid var(--border)',
-        borderRadius: 8,
-      }}>
+      <div className="stems-search-card" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <form onSubmit={handleSearchSubmit} style={{ display: 'flex', gap: 8, flex: '1 1 300px' }}>
           <input
             type="text"
@@ -321,6 +295,7 @@ export default function CompletedStemsPage() {
         </div>
       )}
     </main>
+    </WorkspaceShell>
   );
 }
 
