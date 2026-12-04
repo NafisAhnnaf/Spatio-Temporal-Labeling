@@ -36,17 +36,12 @@ export default function CompletedStemViewPage() {
       setLoading(true);
       setError('');
       try {
-        const [stemData, spanList, matData, revList] = await Promise.all([
-          getBatchStem(batchStemId),
-          listBatchSpans(batchStemId),
-          getBatchMatrix(batchStemId).catch(() => null),
-          getStemReviews(batchStemId).catch(() => []),
-        ]);
+        const workspace = await getBatchStemWorkspace(batchStemId);
         if (cancelled) return;
-        setStem(stemData);
-        setSpans(spanList);
-        setMatrixData(matData);
-        setReviews(revList);
+        setStem(workspace);
+        setSpans(workspace.spans);
+        setMatrixData(workspace.matrix);
+        setReviews(workspace.reviews);
       } catch (e: unknown) {
         if (cancelled) return;
         setError(e instanceof Error ? e.message : 'Failed to load completed stem details.');
