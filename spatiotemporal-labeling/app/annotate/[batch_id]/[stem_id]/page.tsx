@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import TextLabeler from '@/components/TextLabeler';
 import Timeline from '@/components/Timeline';
@@ -9,8 +9,7 @@ import LabeledText from '@/components/LabeledText';
 import ReviewControls from '@/components/ReviewControls';
 import MethodologyGuide from '@/components/MethodologyGuide';
 import {
-  getBatchStem,
-  listBatchSpans,
+  getBatchStemWorkspace,
   createBatchSpan,
   updateBatchSpan,
   deleteBatchSpan,
@@ -19,16 +18,26 @@ import {
   overrideBatchMatrix,
   submitBatchStemForReview,
   reviewBatchStem,
-  getStemReviews,
-  extractEvents,
-  extractTimeline,
-  llmLabelAndTimeline,
   updateBatchStemText,
 } from '@/lib/api';
-import { BatchStemDetail, BatchSpanOut, MatrixData, ExtractEventsResponse, ExtractTimelineResponse, LLMLabelAndTimelineResponse, StemReview } from '@/lib/types';
+import {
+  BatchStemDetail,
+  BatchSpanOut,
+  MatrixData,
+  StemReview,
+  WorkspaceData,
+} from '@/lib/types';
 import { useAuth } from '@/lib/AuthContext';
 
 export default function AnnotateBatchStemPage() {
+  return (
+    <Suspense fallback={<div style={{ minHeight: '100vh', background: 'var(--background-page)' }} />}>
+      <AnnotateBatchStemWorkspace />
+    </Suspense>
+  );
+}
+
+function AnnotateBatchStemWorkspace() {
   const params = useParams<{ batch_id: string; stem_id: string }>();
   const searchParams = useSearchParams();
   const batchId = parseInt(params.batch_id);
@@ -49,17 +58,11 @@ export default function AnnotateBatchStemPage() {
   const [savingStem, setSavingStem] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
   const [showAnnotatorGuide, setShowAnnotatorGuide] = useState(false);
-  const [extracting, setExtracting] = useState(false);
-  const [extractingTimeline, setExtractingTimeline] = useState(false);
-  const [extractingBoth, setExtractingBoth] = useState(false);
-  const [skippedCount, setSkippedCount] = useState(0);
-  const [timelineSkippedCount, setTimelineSkippedCount] = useState(0);
   const [error, setError] = useState('');
   const [step, setStep] = useState(1);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(false);
-
-  useEffect(() => { mountedRef.current = true; }, []);
+  const pendingSaves = useRef<
+    Map<number, { timer: ReturnType<typeof setTimeout>; start: number; end: number; isPoint: boolean }>
+  >(new Map());
 
   useEffect(() => {
     if (!authLoading && !user && isBrowser) {
@@ -74,18 +77,13 @@ export default function AnnotateBatchStemPage() {
       setLoading(true);
       setError('');
       try {
-        const data: BatchStemDetail = await getBatchStem(stemId);
+        const data: WorkspaceData = await getBatchStemWorkspace(stemId);
         if (cancelled) return;
-        setStem(data);
-        const sp = await listBatchSpans(stemId);
-        if (cancelled) return;
-        setSpans(sp);
-        try {
-          const revs = await getStemReviews(stemId);
-          if (!cancelled) setReviews(revs);
-        } catch {
-          // ignore review fetch error for non-reviewers
-        }
+        const { matrix, reviews: history, ...detail } = data;
+        setStem(detail as BatchStemDetail);
+        setSpans(data.spans);
+        setMatrixData(matrix);
+        setReviews(history);
       } catch (e: unknown) {
         if (cancelled) return;
         const msg = e instanceof Error ? e.message : 'Failed to load stem.';
@@ -101,30 +99,64 @@ export default function AnnotateBatchStemPage() {
     return () => { cancelled = true; };
   }, [stemId, user, router]);
 
+  // Flush any pending timeline edits when leaving the page, so a drag followed
+  // by an immediate navigation is not lost.
   useEffect(() => {
-    if (step === 3 && spans.length > 0 && isBrowser) {
-      getBatchMatrix(stemId)
-        .then(setMatrixData)
-        .catch(() => setMatrixData(null));
+    const saves = pendingSaves.current;
+    return () => {
+      saves.forEach((entry, spanId) => {
+        clearTimeout(entry.timer);
+        void updateBatchSpan(stemId, spanId, {
+          tl_start: entry.start,
+          tl_end: entry.end,
+          is_point: entry.isPoint,
+        }).catch(() => {});
+      });
+      saves.clear();
+    };
+  }, [stemId]);
+
+  const refreshMatrix = useCallback(async () => {
+    try {
+      const matrix = await getBatchMatrix(stemId);
+      setMatrixData(matrix);
+    } catch {
+      setMatrixData(null);
     }
-  }, [step, stemId, spans, isBrowser]);
+  }, [stemId]);
+
+  const eventSpans = useMemo(
+    () => spans.filter(s => s.label_type === 'Event'),
+    [spans],
+  );
 
   const handleAddSpan = useCallback(async (
     labelType: 'Event' | 'Time',
     spanText: string,
     charStart: number,
-    charEnd: number
+    charEnd: number,
+    isPoint: boolean,
   ) => {
+    const lastEnd = eventSpans.reduce((max, s) => Math.max(max, s.tl_end), 0);
+    const suggestedStart = eventSpans.length === 0
+      ? 10
+      : Math.min(95, Math.round((lastEnd + 2) * 10) / 10);
+    const suggestedEnd = isPoint
+      ? suggestedStart
+      : Math.min(100, Math.round((suggestedStart + 10) * 10) / 10);
+
     try {
       const newSpan: BatchSpanOut = await createBatchSpan(stemId, {
         label_type: labelType,
         span_text: spanText,
         char_start: charStart,
         char_end: charEnd,
-        tl_start: 10,
-        tl_end: 30,
+        tl_start: suggestedStart,
+        tl_end: suggestedEnd,
+        is_point: isPoint,
       });
       setSpans(prev => [...prev, newSpan]);
+      await refreshMatrix();
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Failed to create span.';
       setError(msg);
@@ -132,107 +164,54 @@ export default function AnnotateBatchStemPage() {
         setTimeout(() => router.replace('/'), 2000);
       }
     }
-  }, [stemId, router]);
+  }, [stemId, router, eventSpans, refreshMatrix]);
 
   const handleDeleteSpan = useCallback(async (spanId: number) => {
     try {
       await deleteBatchSpan(stemId, spanId);
-      const updatedSpans = await listBatchSpans(stemId);
-      setSpans(updatedSpans);
-      setMatrixData(null);
+      setSpans(prev => prev.filter(s => s.id !== spanId));
+      await refreshMatrix();
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Failed to delete span.';
       setError(msg);
     }
-  }, [stemId]);
+  }, [stemId, refreshMatrix]);
 
-  const handleExtractEvents = useCallback(async (text: string) => {
-    setExtracting(true);
-    setSkippedCount(0);
-    setError('');
-    try {
-      const result: ExtractEventsResponse = await extractEvents(text);
-      const created: BatchSpanOut[] = [];
-      for (const event of result.events) {
-        try {
-      const newSpan: BatchSpanOut = await createBatchSpan(stemId, {
-        label_type: 'Event',
-        span_text: event.span_text,
-        char_start: event.char_start,
-        char_end: event.char_end,
-        source: 'llm',
-      });
-          created.push(newSpan);
-        } catch (spanErr: unknown) {
-          const detail = spanErr instanceof Error ? spanErr.message : 'Failed to create span.';
-          setError(prev => `${prev}\nSpan error: event=${JSON.stringify(event)} error=${detail}`.trim());
-        }
-      }
-      if (created.length > 0) {
-        const updatedSpans = await listBatchSpans(stemId);
-        setSpans(updatedSpans);
-      }
-      setSkippedCount(result.skipped.length);
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'LLM extraction failed.';
-      setError(msg);
-    } finally {
-      setExtracting(false);
-    }
-  }, [stemId]);
+  const handleUpdateSpan = useCallback((
+    spanId: number,
+    tlStart: number,
+    tlEnd: number,
+    isPoint?: boolean,
+  ) => {
+    setSpans(prev => prev.map(s => s.id === spanId
+      ? { ...s, tl_start: tlStart, tl_end: tlEnd, is_point: isPoint ?? s.is_point }
+      : s));
 
-  const handleExtractTimeline = useCallback(async () => {
-    setExtractingTimeline(true);
-    setTimelineSkippedCount(0);
-    setError('');
-    try {
-      const result: ExtractTimelineResponse = await extractTimeline(-stemId);
-      if (result.updated && result.updated.length > 0) {
-        setSpans(prev => prev.map(s => {
-          const upd = result.updated.find((u) => u.span_id === s.id);
-          return upd ? { ...s, tl_start: upd.tl_start, tl_end: upd.tl_end, source: 'llm' as const } : s;
-        }));
-      }
-      setTimelineSkippedCount(result.skipped?.length || 0);
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Failed to set timeline positions.';
-      setError(msg);
-    } finally {
-      setExtractingTimeline(false);
-    }
-  }, [stemId]);
+    const existing = pendingSaves.current.get(spanId);
+    if (existing) clearTimeout(existing.timer);
 
-  const handleLLMLabelAndTimeline = useCallback(async () => {
-    setExtractingBoth(true);
-    setSkippedCount(0);
-    setTimelineSkippedCount(0);
-    setError('');
-    try {
-      const result: LLMLabelAndTimelineResponse = await llmLabelAndTimeline(stemId, stem!.stem_text);
-      setSkippedCount(result.skipped_events.length);
-      setTimelineSkippedCount(result.timeline_skipped?.length || 0);
-      const updatedSpans = await listBatchSpans(stemId);
-      setSpans(updatedSpans);
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'LLM labeling failed.';
-      setError(msg);
-    } finally {
-      setExtractingBoth(false);
-    }
-  }, [stemId, stem]);
-
-  const handleUpdateSpan = useCallback((spanId: number, tlStart: number, tlEnd: number) => {
-    setSpans(prev => prev.map(s => s.id === spanId ? { ...s, tl_start: tlStart, tl_end: tlEnd } : s));
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(async () => {
+    const timer = setTimeout(async () => {
+      pendingSaves.current.delete(spanId);
       try {
-        await updateBatchSpan(stemId, spanId, tlStart, tlEnd);
+        await updateBatchSpan(stemId, spanId, {
+          tl_start: tlStart,
+          tl_end: tlEnd,
+          is_point: isPoint,
+        });
+        await refreshMatrix();
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Failed to update span.';
         setError(msg);
       }
     }, 400);
-  }, [stemId]);
+
+    pendingSaves.current.set(spanId, {
+      timer,
+      start: tlStart,
+      end: tlEnd,
+      isPoint: Boolean(isPoint),
+    });
+  }, [stemId, refreshMatrix]);
 
   const handleSaveMatrix = useCallback(async () => {
     setSaving(true);
@@ -350,7 +329,10 @@ export default function AnnotateBatchStemPage() {
   const isOwner = Boolean(user && stem && stem.owner_id === user.id);
   const isReviewerOrAdmin = user?.role === 'reviewer' || user?.role === 'admin';
   const isReviewMode = isReviewerOrAdmin && !isOwner && searchParams?.get('mode') === 'review';
-  const isReadOnly = !isReviewMode && (stem?.status === 'pending-review' || stem?.status === 'done' || stem?.status === 'blacklisted');
+  const EDITABLE_STATUSES = ['not_started', 'in_progress', 're-evaluate'];
+  const isReadOnly = isReviewMode
+    ? stem?.status !== 'pending-review'
+    : !stem || !EDITABLE_STATUSES.includes(stem.status);
 
   if (!isBrowser || authLoading) {
     return <div style={{ minHeight: '100vh', background: 'var(--background-page)' }} />;
@@ -364,13 +346,13 @@ export default function AnnotateBatchStemPage() {
 
   return (
     <>
-      <main style={{ maxWidth: 1400, margin: '0 auto', padding: '32px 20px', fontFamily: 'system-ui, sans-serif' }}>
+      <main style={{ width: '100%', maxWidth: 'none', boxSizing: 'border-box', margin: '0 auto', padding: '24px clamp(12px, 2vw, 32px)', fontFamily: 'system-ui, sans-serif' }}>
         {/* Reviewer Controls if in Review Mode */}
         {isReviewMode && (
           <ReviewControls
             stemId={stemId}
             batchId={batchId}
-            annotatorUsername={stem.owner_username}
+            annotatorUsername={stem.annotator_username ?? stem.owner_username}
             status={stem.status}
             reviews={reviews}
             onReview={handleReview}
@@ -480,7 +462,7 @@ export default function AnnotateBatchStemPage() {
               Stem #{stem.stem_id} — Batch #{batchId}
             </h1>
             <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '2px 0 0' }}>
-              Status: <strong>{stem.status.replace('_', ' ')}</strong>
+              Status: <strong>{stem.status.replace(/_/g, ' ')}</strong>
             </p>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-end' }}>
@@ -520,25 +502,6 @@ export default function AnnotateBatchStemPage() {
                 </button>
               )}
             </div>
-
-            {!isReadOnly && (
-              <button
-                onClick={handleLLMLabelAndTimeline}
-                disabled={extractingBoth}
-                style={{
-                  padding: '8px 16px',
-                  background: extractingBoth ? 'var(--text-disabled)' : '#2563eb',
-                  color: '#fff',
-                  border: 'none',
-                  borderRadius: 6,
-                  cursor: extractingBoth ? 'not-allowed' : 'pointer',
-                  fontWeight: 600,
-                  fontSize: 13,
-                }}
-              >
-                {extractingBoth ? 'Processing…' : 'Use LLM to label events and detect timeline (recommended)'}
-              </button>
-            )}
           </div>
         </div>
 
@@ -722,9 +685,6 @@ export default function AnnotateBatchStemPage() {
               spans={spans}
               onAddSpan={handleAddSpan}
               onDeleteSpan={handleDeleteSpan}
-              onExtractEvents={handleExtractEvents}
-              extracting={extracting}
-              skippedCount={skippedCount}
             />
           </section>
         )}
@@ -741,25 +701,16 @@ export default function AnnotateBatchStemPage() {
             <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12 }}>
               Drag blocks to set positions (0–100 scale). Use the left/right handles to resize. Use manual inputs for precise values.
             </p>
-            {timelineSkippedCount > 0 && (
-              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
-                {timelineSkippedCount} event{timelineSkippedCount !== 1 ? 's' : ''} could not be positioned and were skipped.
-              </p>
-            )}
-            <div style={{ display: 'flex', gap: 24, alignItems: 'flex-start' }}>
-              <div style={{ flex: '1 1 65%', minWidth: 0 }}>
-                <Timeline
-                  spans={spans.filter(s => s.label_type === 'Event')}
-                  onUpdateSpan={handleUpdateSpan}
-                  onExtractTimeline={handleExtractTimeline}
-                  extractingTimeline={extractingTimeline}
-                  readOnly={isReadOnly}
-                />
-              </div>
-              <div style={{ flex: '1 1 35%', minWidth: 280, maxHeight: '85vh', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8, padding: 16, background: 'var(--surface-alt)' }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>STEM TEXT</div>
-                <LabeledText stemText={stem.stem_text} spans={spans} />
-              </div>
+            <div style={{ width: '100%', minWidth: 0 }}>
+              <Timeline
+                spans={eventSpans}
+                onUpdateSpan={handleUpdateSpan}
+                readOnly={isReadOnly}
+              />
+            </div>
+            <div style={{ marginTop: 20, maxHeight: 220, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8, padding: 16, background: 'var(--surface-alt)' }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>STEM TEXT</div>
+              <LabeledText stemText={stem.stem_text} spans={spans} />
             </div>
           </section>
         )}

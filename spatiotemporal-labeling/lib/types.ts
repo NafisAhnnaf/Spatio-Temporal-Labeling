@@ -1,4 +1,4 @@
-// TypeScript types for Spatiotemporal Annotator
+// TypeScript types for the Spatiotemporal Annotator.
 
 export interface User {
   id: number;
@@ -8,39 +8,23 @@ export interface User {
   created_at: string;
 }
 
-export interface Session {
-  id: number;
-  username: string;
-  stem_text: string;
-  status: 'in_progress' | 'done';
-  completed_at: string | null;
-  created_at: string;
-  spans?: Span[];
-  matrix_snapshot?: MatrixSnapshot | null;
-}
+export type LabelType = 'Event' | 'Time';
+export type SpanSource = 'manual' | 'import';
 
 export interface Span {
   id: number;
   session_id?: number;
   batch_stem_id?: number;
-  label_type: 'Event' | 'Time';
+  label_type: LabelType;
   seq_label: string;
   span_text: string;
   char_start: number;
   char_end: number;
   tl_start: number;
   tl_end: number;
-  source: 'manual' | 'llm';
+  source: SpanSource;
+  is_point?: boolean;
   created_at: string;
-}
-
-export interface MatrixSnapshot {
-  id: number;
-  session_id: number;
-  matrix_json: string;
-  span_order: string;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface SpanOrder {
@@ -48,21 +32,27 @@ export interface SpanOrder {
   seq_label: string;
 }
 
+export type ViolationType = 'inverse' | 'transitivity' | 'invalid';
+
+export interface Violation {
+  type?: ViolationType;
+  i: number;
+  j: number;
+  k?: number;
+  label_i: string;
+  label_j: string;
+  label_k?: string;
+  value: number;
+  inverse_actual?: number;
+  inverse_expected?: number | null;
+  expected?: number[];
+  message: string;
+}
+
 export interface MatrixData {
   matrix: number[][];
   span_order: SpanOrder[];
   violations: Violation[];
-}
-
-export interface Violation {
-  i: number;
-  j: number;
-  label_i: string;
-  label_j: string;
-  value: number;
-  inverse_actual: number;
-  inverse_expected: number;
-  message: string;
 }
 
 export const ALLEN_RELATIONS: Record<number, { name: string; symbol: string }> = {
@@ -73,7 +63,6 @@ export const ALLEN_RELATIONS: Record<number, { name: string; symbol: string }> =
   4:  { name: 'starts',        symbol: 's'  },
   5:  { name: 'during',        symbol: 'd'  },
   6:  { name: 'finishes',      symbol: 'f'  },
-  7:  { name: 'equals',        symbol: '='  },
   [-1]: { name: 'preceded-by',   symbol: '>'  },
   [-2]: { name: 'met-by',        symbol: 'mi' },
   [-3]: { name: 'overlapped-by', symbol: 'oi' },
@@ -86,18 +75,6 @@ export const ALLEN_CODES = [0, 1, 2, 3, 4, 5, 6, -1, -2, -3, -4, -5, -6];
 
 // ====== Auth types ======
 
-export interface SignupRequest {
-  email: string;
-  password: string;
-  username: string;
-  role?: string;
-}
-
-export interface LoginRequest {
-  email: string;
-  password: string;
-}
-
 export interface AuthMeResponse {
   user: User;
   csrf_token: string;
@@ -105,12 +82,22 @@ export interface AuthMeResponse {
 
 // ====== Stems types ======
 
-export type StemState = 'available' | 'booked' | 'pending-review' | 're-evaluate' | 'completed' | 'blacklisted';
+export type StemState =
+  | 'available'
+  | 'booked'
+  | 'pending-review'
+  | 're-evaluate'
+  | 'completed'
+  | 'blacklisted';
 
 export interface StemOut {
   id: number;
   text: string;
   word_count: number;
+  literature_category?: string | null;
+  author_composer?: string | null;
+  written_year?: string | null;
+  source_reference?: string | null;
   state: StemState;
   booked_by: { id: number; username: string } | null;
   locked_until: string | null;
@@ -189,14 +176,18 @@ export interface CompletedStemsResponse {
   page_size: number;
 }
 
-export interface StemsImportResponse {
-  created: number;
-  skipped: number;
-}
-
 // ====== Batch types ======
 
 export type BatchStatus = 'active' | 'released' | 'expired';
+
+export type BatchStemStatus =
+  | 'not_started'
+  | 'in_progress'
+  | 'pending-review'
+  | 'done'
+  | 're-evaluate'
+  | 'blacklisted'
+  | 'released';
 
 export interface BatchOut {
   id: number;
@@ -222,7 +213,7 @@ export interface BatchStemOut {
   stem_id: number;
   stem_text: string;
   word_count: number;
-  status: string;
+  status: BatchStemStatus;
   completed_by: { id: number; username: string } | null;
   completed_at: string | null;
   reviewer?: { id: number; username: string } | null;
@@ -246,14 +237,15 @@ export interface BatchSpanOut {
   id: number;
   batch_stem_id: number;
   session_id?: number;
-  label_type: 'Event' | 'Time';
+  label_type: LabelType;
   seq_label: string;
   span_text: string;
   char_start: number;
   char_end: number;
   tl_start: number;
   tl_end: number;
-  source: 'manual' | 'llm';
+  source: SpanSource;
+  is_point: boolean;
   created_at: string;
 }
 
@@ -264,9 +256,12 @@ export interface BatchStemDetail {
   stem_id: number;
   stem_text: string;
   word_count: number;
-  status: string;
+  status: BatchStemStatus;
   owner_id?: number;
   owner_username?: string;
+  annotator_id?: number | null;
+  annotator_username?: string | null;
+  submitted_at?: string | null;
   completed_by: number | null;
   completed_at: string | null;
   reviewer_id?: number | null;
@@ -286,7 +281,18 @@ export interface BatchStemDetail {
   expires_at: string;
 }
 
+export interface WorkspaceData extends BatchStemDetail {
+  matrix: MatrixData;
+  reviews: StemReview[];
+}
+
 // ====== Review types ======
+
+export type ReviewDecision =
+  | 'accept'
+  | 're-evaluate'
+  | 'blacklist'
+  | 'release_to_pool';
 
 export interface StemReview {
   id: number;
@@ -294,7 +300,7 @@ export interface StemReview {
   stem_id: number;
   reviewer_id: number;
   reviewer_username: string;
-  decision: 'accept' | 're-evaluate' | 'blacklist' | 'release_to_pool';
+  decision: ReviewDecision;
   comment: string | null;
   created_at: string;
 }
@@ -308,7 +314,7 @@ export interface PendingReviewItem {
   word_count: number;
   annotator_id: number;
   annotator_username: string;
-  status: string;
+  status: BatchStemStatus;
   submitted_at: string | null;
   updated_at: string | null;
   event_count: number;
@@ -316,29 +322,6 @@ export interface PendingReviewItem {
 }
 
 export interface ReviewDecisionRequest {
-  decision: 'accept' | 're-evaluate' | 'blacklist' | 'release_to_pool';
+  decision: ReviewDecision;
   comment?: string;
 }
-
-export interface SkippedEvent {
-  text: string;
-  reason: string;
-}
-
-export interface ExtractEventsResponse {
-  events: Array<{ span_text: string; char_start: number; char_end: number }>;
-  skipped: Array<{ text: string; reason: string }>;
-}
-
-export interface ExtractTimelineResponse {
-  updated: Array<{ span_id: number; seq_label: string; span_text: string; tl_start: number; tl_end: number }>;
-  skipped: Array<{ text: string; reason: string }>;
-}
-
-export interface LLMLabelAndTimelineResponse {
-  events: Array<{ span_text: string; char_start: number; char_end: number; label_type: string; source: string }>;
-  skipped_events: Array<{ text: string; reason: string }>;
-  timeline_updated: Array<{ span_id: number; seq_label: string; span_text: string; tl_start: number; tl_end: number }>;
-  timeline_skipped: Array<{ text: string; reason: string }>;
-}
-

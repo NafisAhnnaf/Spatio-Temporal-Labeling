@@ -15,8 +15,8 @@ export function getSegments(text: string, spans: Span[]): Segment[] {
 
   const boundaries = new Set<number>([0, text.length]);
   for (const s of spans) {
-    boundaries.add(s.char_start);
-    boundaries.add(s.char_end);
+    boundaries.add(Math.max(0, Math.min(text.length, s.char_start)));
+    boundaries.add(Math.max(0, Math.min(text.length, s.char_end)));
   }
   const sorted = Array.from(boundaries).sort((a, b) => a - b);
 
@@ -34,7 +34,12 @@ interface Props {
   interactive?: boolean;
 }
 
-export default function LabeledText({ stemText, spans, onDeleteSpan, interactive = false }: Props) {
+export default function LabeledText({
+  stemText,
+  spans,
+  onDeleteSpan,
+  interactive = false,
+}: Props) {
   const segments = getSegments(stemText, spans);
 
   return (
@@ -48,66 +53,84 @@ export default function LabeledText({ stemText, spans, onDeleteSpan, interactive
         background: 'var(--surface-alt)',
       }}
     >
-      {segments.map((seg) => {
+      {segments.map(seg => {
         if (seg.spans.length === 0) {
           return <span key={`${seg.start}-${seg.end}`}>{seg.text}</span>;
         }
-        const s = seg.spans[0];
-        const colors = colorForSpan(s);
+
+        const primary = seg.spans[0];
+        const colors = colorForSpan(primary);
         const segKey = `${seg.start}-${seg.end}`;
 
         return (
-            <mark
-              key={segKey}
-              data-badge={seg.spans.length === 1 ? s.seq_label : ''}
-              style={{
-                background: colors.bg,
-                color: colors.text,
-                borderBottom: `2px solid ${colors.border}`,
-                borderRadius: 3,
-                padding: '1px 2px',
-                position: 'relative',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                cursor: interactive ? 'default' : 'default',
-              }}
-            >
+          <mark
+            key={segKey}
+            title={seg.spans
+              .map(s => `${s.seq_label} (${s.label_type}): ${s.span_text}`)
+              .join('\n')}
+            style={{
+              background: colors.bg,
+              color: colors.text,
+              borderBottom: `2px solid ${colors.border}`,
+              borderRadius: 3,
+              padding: '1px 2px',
+              position: 'relative',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+            }}
+          >
             <span>{seg.text}</span>
-            {interactive && onDeleteSpan && (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 2,
-                  position: 'relative',
-                  verticalAlign: 'middle',
-                  lineHeight: 1,
-                }}
-                onMouseDown={(e) => e.preventDefault()}
-              >
-                <button
-                  onClick={() => onDeleteSpan(s.id)}
-                  title="Remove span"
+            <span style={{ display: 'inline-flex', gap: 2, lineHeight: 1 }}>
+              {seg.spans.map(s => (
+                <span
+                  key={s.id}
                   style={{
-                    border: 'none',
+                    fontSize: 9,
+                    fontWeight: 700,
+                    padding: '1px 3px',
+                    borderRadius: 3,
                     background: colors.border,
                     color: '#fff',
-                    borderRadius: '50%',
-                    width: 14,
-                    height: 14,
-                    cursor: 'pointer',
-                    fontSize: 11,
-                    lineHeight: 1,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: 0,
-                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
                   }}
                 >
-                  ×
-                </button>
+                  {s.seq_label}
+                  {s.is_point ? '•' : ''}
+                </span>
+              ))}
+            </span>
+            {interactive && onDeleteSpan && (
+              <span
+                style={{ display: 'inline-flex', gap: 2, lineHeight: 1 }}
+                onMouseDown={e => e.preventDefault()}
+              >
+                {seg.spans.map(s => (
+                  <button
+                    key={s.id}
+                    onClick={() => onDeleteSpan(s.id)}
+                    title={`Remove ${s.seq_label}`}
+                    aria-label={`Remove ${s.seq_label}`}
+                    style={{
+                      border: 'none',
+                      background: colors.border,
+                      color: '#fff',
+                      borderRadius: '50%',
+                      width: 14,
+                      height: 14,
+                      cursor: 'pointer',
+                      fontSize: 11,
+                      lineHeight: 1,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: 0,
+                      flexShrink: 0,
+                    }}
+                  >
+                    ×
+                  </button>
+                ))}
               </span>
             )}
           </mark>

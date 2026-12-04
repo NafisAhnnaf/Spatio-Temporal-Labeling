@@ -2,22 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { listStems, createBatch, importStems, getStemStats } from '@/lib/api';
+import { ApiError, listStems, createBatch, importStems, getStemStats } from '@/lib/api';
 import { StemOut, StemsListResponse, StemStats } from '@/lib/types';
 import { useAuth } from '@/lib/AuthContext';
+import WorkspaceShell from '@/components/WorkspaceShell';
 
-type StatusFilter = 'all' | 'available' | 'in-review' | 'pending-review' | 'completed' | 'mine' | 're-evaluate' | 'booked' | 'blacklisted';
-
-const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
-  { value: 'all', label: 'All Stems' },
-  { value: 'available', label: 'Available' },
-  { value: 'in-review', label: 'In Review' },
-  { value: 'completed', label: 'Completed' },
-  { value: 're-evaluate', label: 'Needs Re-evaluation' },
-  { value: 'booked', label: 'Booked / Locked' },
-  { value: 'mine', label: 'Booked by me' },
-  { value: 'blacklisted', label: 'Blacklisted' },
-];
+type StatusFilter = 'all' | 'available' | 'in-review' | 'completed' | 'mine' | 're-evaluate' | 'booked' | 'blacklisted';
 
 interface StatusTab {
   value: StatusFilter;
@@ -213,73 +203,6 @@ function parseTextarea(text: string): string[] {
   return text.split(/\n\s*\n/).map(t => t.trim()).filter(t => t.length > 0);
 }
 
-function csvSplitLine(line: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '"') {
-      inQuotes = !inQuotes;
-    } else if (char === ',' && !inQuotes) {
-      result.push(current);
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  result.push(current);
-  return result;
-}
-
-function parseFileContent(text: string, filename: string): string[] {
-  const ext = filename.split('.').pop()?.toLowerCase() || '';
-  if (ext === 'txt') {
-    return parseTextarea(text);
-  }
-  if (ext === 'csv') {
-    const textClean = text.replace(/^\uFEFF/, '');
-    const lines = textClean.split(/\r?\n/);
-    if (lines.length < 2) return [];
-    const header = csvSplitLine(lines[0]).map(h => h.trim().toLowerCase());
-    const textColumns = ['text', 'stem_text', 'stem', 'passage', 'content', 'story', 'description'];
-    let textIdx = -1;
-    for (const key of textColumns) {
-      const idx = header.indexOf(key);
-      if (idx !== -1) {
-        textIdx = idx;
-        break;
-      }
-    }
-    if (textIdx === -1) return [];
-    const results: string[] = [];
-    for (let i = 1; i < lines.length; i++) {
-      const trimmed = lines[i].trim();
-      if (!trimmed) continue;
-      const cols = csvSplitLine(trimmed);
-      if (cols.length > textIdx) {
-        const t = cols[textIdx].trim();
-        if (t) results.push(t);
-      }
-    }
-    return results;
-  }
-  if (ext === 'json') {
-    try {
-      const data = JSON.parse(text) as Array<string | { text?: string }>;
-      if (!Array.isArray(data)) return [];
-      return data.map((item) => {
-        if (typeof item === 'string') return item.trim();
-        if (item && typeof item.text === 'string') return item.text.trim();
-        return '';
-      }).filter((t): t is string => t.length > 0);
-    } catch {
-      return [];
-    }
-  }
-  return [];
-}
-
 export default function StemsPage() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
@@ -287,6 +210,7 @@ export default function StemsPage() {
   const [stats, setStats] = useState<StemStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [searchInput, setSearchInput] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -294,12 +218,12 @@ export default function StemsPage() {
   const [batchName, setBatchName] = useState('');
   const [booking, setBooking] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [conflicts, setConflicts] = useState<Set<number>>(new Set());
   const [refreshKey, setRefreshKey] = useState(0);
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState('');
-  const [importFile, setImportFile] = useState<File | null>(null);
-  const [importParsed, setImportParsed] = useState<string[]>([]);
+  const [importFiles, setImportFiles] = useState<File[]>([]);
   const [importing, setImporting] = useState(false);
 
   const pageSize = 20;
@@ -309,6 +233,15 @@ export default function StemsPage() {
       router.replace('/login');
     }
   }, [user, authLoading, router]);
+
+  // Debounce the search box so typing does not issue a request per keystroke.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchInput);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   useEffect(() => {
     if (!user) return;
@@ -387,6 +320,7 @@ export default function StemsPage() {
     if (!batchName.trim()) { setError('Please name your batch.'); return; }
     setBooking(true);
     setError('');
+    setNotice('');
     try {
       await createBatch({ name: batchName.trim(), stem_ids: Array.from(selected) });
       setSelected(new Set());
@@ -395,13 +329,11 @@ export default function StemsPage() {
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Booking failed.';
       setError(msg);
-      try {
-        const parsed = JSON.parse(msg);
-        if (Array.isArray(parsed.conflict_stem_ids)) {
-          setConflicts(new Set(parsed.conflict_stem_ids));
+      if (e instanceof ApiError && e.detail && typeof e.detail === 'object') {
+        const conflictIds = (e.detail as { conflict_stem_ids?: unknown }).conflict_stem_ids;
+        if (Array.isArray(conflictIds)) {
+          setConflicts(new Set(conflictIds.filter((id): id is number => typeof id === 'number')));
         }
-      } catch {
-        // not a structured conflict
       }
       setTimeout(() => {
         setConflicts(new Set());
@@ -413,40 +345,29 @@ export default function StemsPage() {
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setImportFile(file);
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const text = ev.target?.result as string;
-      const parsed = parseFileContent(text, file.name);
-      setImportParsed(parsed);
-    };
-    reader.readAsText(file);
+    setImportFiles(Array.from(e.target.files ?? []));
   };
 
   const textareaTexts = parseTextarea(importText);
-  const allImportTexts = [...textareaTexts, ...importParsed];
+  const hasImportInput = textareaTexts.length > 0 || importFiles.length > 0;
 
   const handleImport = async () => {
-    if (allImportTexts.length === 0) return;
+    if (!hasImportInput) return;
     setImporting(true);
     setError('');
+    setNotice('');
     try {
       const formData = new FormData();
       if (textareaTexts.length > 0) {
         formData.append('texts', JSON.stringify(textareaTexts));
       }
-      if (importFile) {
-        formData.append('file', importFile);
-      }
+      importFiles.forEach(file => formData.append('files', file));
       const result = await importStems(formData);
       setShowImport(false);
       setImportText('');
-      setImportFile(null);
-      setImportParsed([]);
+      setImportFiles([]);
       setRefreshKey(k => k + 1);
-      setError(`Imported: ${result.created} created, ${result.skipped} skipped`);
+      setNotice(`Imported: ${result.created} created, ${result.skipped} already present, ${result.metadata_updated} metadata rows enriched, ${result.source_rows} source rows recorded`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Import failed.';
       setError(msg);
@@ -460,39 +381,13 @@ export default function StemsPage() {
   }
 
   return (
-    <main style={{ maxWidth: 1100, margin: '0 auto', padding: '32px 20px', fontFamily: 'system-ui, sans-serif' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
-        <div>
-          <button
-            onClick={() => router.push('/')}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 13, padding: 0, marginBottom: 6 }}
-          >
-            ← Dashboard
-          </button>
-          <h1 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>Stems Browser</h1>
-           <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '2px 0 0' }}>
-             {total} stems · select available stems to book them into a batch
-          </p>
-        </div>
+    <WorkspaceShell title="All Stems">
+    <main className="workspace-page-content">
+      <div className="stems-page-toolbar">
+        <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: 0 }}>
+          {total} stems · select available stems to book them into a batch
+        </p>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <button
-            onClick={() => router.push('/completed')}
-            style={{
-              padding: '8px 16px',
-              background: '#16a34a',
-              color: '#fff',
-              border: 'none',
-              borderRadius: 6,
-              cursor: 'pointer',
-              fontWeight: 600,
-              fontSize: 13,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-            }}
-          >
-            ✓ Completed Stems
-          </button>
           <button
             onClick={() => setShowImport(true)}
             style={{
@@ -506,10 +401,28 @@ export default function StemsPage() {
               fontSize: 13,
             }}
           >
-            Add stems
+            + Import Stems
           </button>
         </div>
       </div>
+
+      {notice && (
+        <div style={{
+          background: 'var(--success-bg)',
+          border: '1px solid var(--success-border)',
+          borderRadius: 6,
+          padding: '8px 12px',
+          marginBottom: 16,
+          fontSize: 13,
+          color: 'var(--success)',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+        }}>
+          <span>{notice}</span>
+          <button onClick={() => setNotice('')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-disabled)', fontSize: 16 }}>×</button>
+        </div>
+      )}
 
       {error && (
         <div style={{
@@ -529,6 +442,8 @@ export default function StemsPage() {
         </div>
       )}
 
+      <div className="stems-browser-layout">
+        <div className="stems-results-column">
       {/* Batch Building Action Bar */}
       <div style={{
         background: 'var(--surface)',
@@ -598,163 +513,46 @@ export default function StemsPage() {
         </div>
       </div>
 
-      {/* Search and Filters */}
-      <div style={{
-        background: 'var(--surface)',
-        border: '1px solid var(--border)',
-        borderRadius: 10,
-        padding: 16,
-        marginBottom: 16,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 14,
-      }}>
-        {/* Search input and status dropdown */}
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div style={{ flex: '1 1 300px', position: 'relative' }}>
-            <input
-              type="text"
-              value={search}
-              onChange={e => { setSearch(e.target.value); setPage(1); }}
-              placeholder="Search by text, id, who booked, or who completed…"
-              style={{
-                width: '100%',
-                padding: '8px 12px 8px 32px',
-                border: '1px solid var(--border-input)',
-                borderRadius: 6,
-                fontSize: 13,
-                boxSizing: 'border-box',
-              }}
-            />
-            <span style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', fontSize: 13 }}>
-              🔍
-            </span>
-            {search && (
-              <button
-                onClick={() => { setSearch(''); setPage(1); }}
+          <div className="stems-search-card">
+            <h2 style={{ margin: 0, color: 'var(--text-primary)', fontSize: 15, whiteSpace: 'nowrap' }}>Stems</h2>
+            <div style={{ flex: 1, minWidth: 180, position: 'relative' }}>
+              <input
+                type="text"
+                value={searchInput}
+                onChange={e => setSearchInput(e.target.value)}
+                placeholder="Search stems…"
+                aria-label="Search stems"
                 style={{
-                  position: 'absolute',
-                  right: 8,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  color: 'var(--text-muted)',
-                  fontSize: 14,
-                  padding: 4,
+                  width: '100%',
+                  padding: '8px 34px 8px 32px',
+                  border: '1px solid var(--border-input)',
+                  borderRadius: 6,
+                  fontSize: 13,
+                  boxSizing: 'border-box',
+                  background: 'var(--surface)',
+                  color: 'var(--text-primary)',
                 }}
-              >
-                ×
-              </button>
-            )}
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Status:</span>
-            <select
-              value={status === 'pending-review' ? 'in-review' : status}
-              onChange={e => { setStatus(e.target.value as StatusFilter); setPage(1); }}
-              style={{
-                padding: '7px 10px',
-                border: '1px solid var(--border-input)',
-                borderRadius: 6,
-                fontSize: 13,
-                background: 'var(--surface)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </div>
-        </div>
-
-        {/* Filter Pills / Tabs */}
-        <div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginRight: 4 }}>
-              Filter:
-            </span>
-            {STATUS_TABS.map(tab => {
-              const isSelected = (status === tab.value) || (tab.value === 'in-review' && status === 'pending-review');
-              const count = tab.badge?.(stats, total);
-              return (
+              />
+              <span aria-hidden="true" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', fontSize: 13 }}>
+                ⌕
+              </span>
+              {searchInput && (
                 <button
-                  key={tab.value}
                   type="button"
-                  onClick={() => { setStatus(tab.value); setPage(1); }}
-                  style={{
-                    padding: '5px 12px',
-                    borderRadius: 20,
-                    fontSize: 12,
-                    fontWeight: isSelected ? 600 : 500,
-                    border: isSelected ? `1.5px solid ${tab.borderColor || '#2563eb'}` : '1px solid var(--border)',
-                    background: isSelected ? (tab.activeBg || '#2563eb') : 'var(--surface)',
-                    color: isSelected ? (tab.activeColor || '#fff') : 'var(--text-secondary)',
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  {tab.dotColor && (
-                    <span style={{
-                      width: 7,
-                      height: 7,
-                      borderRadius: '50%',
-                      background: isSelected ? 'currentColor' : tab.dotColor,
-                      display: 'inline-block',
-                    }} />
-                  )}
-                  <span>{tab.label}</span>
-                  {typeof count === 'number' && (
-                    <span style={{
-                      padding: '1px 6px',
-                      borderRadius: 10,
-                      fontSize: 11,
-                      fontWeight: 600,
-                      background: isSelected ? 'rgba(255,255,255,0.25)' : 'var(--surface-alt)',
-                      color: isSelected ? 'inherit' : 'var(--text-muted)',
-                    }}>
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                  onClick={() => { setSearchInput(''); setSearch(''); setPage(1); }}
+                  aria-label="Clear search"
+                  style={{ position: 'absolute', right: 7, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 16 }}
+                >×</button>
+              )}
+            </div>
           </div>
-
-          {/* Contextual Status Guidance */}
-          <div style={{ marginTop: 10 }}>
-            {status === 'available' && (
-              <div style={{ fontSize: 12, color: '#15803d', display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', background: '#dcfce7', borderRadius: 6 }}>
-                <span>✓</span>
-                <span><strong>Available Stems:</strong> Ready to be booked into a batch. Check the stems you want to annotate, name your batch above, and click Book.</span>
-              </div>
-            )}
-            {(status === 'in-review' || status === 'pending-review') && (
-              <div style={{ fontSize: 12, color: '#6d28d9', display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', background: '#ede9fe', borderRadius: 6 }}>
-                <span>ⓘ</span>
-                <span><strong>In Review:</strong> Stems submitted by annotators awaiting reviewer evaluation. Stems in review cannot be selected for a new batch until reviewed.</span>
-              </div>
-            )}
-            {status === 'completed' && (
-              <div style={{ fontSize: 12, color: '#047857', display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', background: '#d1fae5', borderRadius: 6 }}>
-                <span>✓</span>
-                <span><strong>Completed Stems:</strong> Finalized, reviewer-approved stems. Click &ldquo;👁️ View&rdquo; on any stem to inspect its full annotation in read-only mode.</span>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div style={{
+      <div className="stems-table-wrap" style={{
         background: 'var(--surface)',
         border: '1px solid var(--border)',
         borderRadius: 10,
-        overflow: 'hidden',
+        overflowX: 'auto',
       }}>
-         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+         <table style={{ width: '100%', minWidth: 620, borderCollapse: 'collapse', fontSize: 13 }}>
            <thead>
              <tr style={{ background: 'var(--surface-alt)' }}>
                <th style={{ ...th, width: 80 }}>
@@ -818,6 +616,11 @@ export default function StemsPage() {
                      <td style={td}>{s.id}</td>
                     <td style={{ ...td, maxWidth: 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {s.text.slice(0, 120)}{s.text.length > 120 ? '…' : ''}
+                      {(s.literature_category || s.author_composer || s.written_year) && (
+                        <div style={{ marginTop: 3, color: 'var(--text-muted)', fontSize: 11 }}>
+                          {[s.literature_category, s.author_composer, s.written_year].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
                     </td>
                     <td style={td}>{s.word_count}</td>
                     <td style={td}>{statusBadge(s)}</td>
@@ -870,6 +673,43 @@ export default function StemsPage() {
           </button>
         </div>
       )}
+
+        </div>
+        <aside className="stems-filter-panel" aria-label="Stem filters">
+          <h2>Filters</h2>
+          <p>Choose which stems to show.</p>
+          <div className="stems-filter-options">
+            {STATUS_TABS.map(tab => {
+              const isSelected = status === tab.value;
+              const count = tab.badge?.(stats, total);
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  className={`stems-filter-option${isSelected ? ' stems-filter-option--active' : ''}`}
+                  onClick={() => { setStatus(tab.value); setPage(1); }}
+                  aria-pressed={isSelected}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    {tab.dotColor && <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: tab.dotColor }} />}
+                    {tab.label}
+                  </span>
+                  {typeof count === 'number' && <span className="stems-filter-count">{count}</span>}
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ marginTop: 14, padding: 10, borderRadius: 8, background: 'var(--surface-alt)', color: 'var(--text-muted)', fontSize: 11, lineHeight: 1.5 }}>
+            {status === 'available'
+              ? 'Available stems can be selected and booked into a batch.'
+              : status === 'in-review'
+              ? 'Submitted stems are waiting for reviewer evaluation.'
+              : status === 'completed'
+              ? 'Approved stems are read-only and available to inspect.'
+              : 'Select available stems to add them to a batch.'}
+          </div>
+        </aside>
+      </div>
 
       {showImport && (
         <div style={{
@@ -928,17 +768,18 @@ export default function StemsPage() {
                 fontSize: 13,
                 fontWeight: 500,
               }}>
-                {importFile ? `File: ${importFile.name}` : 'Choose file (.txt / .csv / .json)'}
+                {importFiles.length ? `Choose files (${importFiles.length} selected)` : 'Choose files (.txt / .csv / .json)'}
                 <input
                   type="file"
                   accept=".txt,.csv,.json"
+                  multiple
                   onChange={handleFileChange}
                   style={{ display: 'none' }}
                 />
               </label>
-              {importFile && (
+              {importFiles.length > 0 && (
                 <button
-                  onClick={() => { setImportFile(null); setImportParsed([]); }}
+                  onClick={() => setImportFiles([])}
                   style={{
                     marginLeft: 8,
                     background: 'none',
@@ -952,6 +793,11 @@ export default function StemsPage() {
                   Clear
                 </button>
               )}
+              {importFiles.length > 0 && (
+                <div style={{ marginTop: 8, color: 'var(--text-muted)', fontSize: 12 }}>
+                  {importFiles.map(file => file.name).join(', ')}
+                </div>
+              )}
             </div>
 
             <div style={{
@@ -962,16 +808,16 @@ export default function StemsPage() {
               marginBottom: 16,
               fontSize: 13,
             }}>
-              <strong>{allImportTexts.length} stem{allImportTexts.length !== 1 ? 's' : ''} detected</strong>
-              {allImportTexts.length > 0 && (
+              <strong>{textareaTexts.length} pasted stem{textareaTexts.length !== 1 ? 's' : ''}{importFiles.length ? ` · ${importFiles.length} file${importFiles.length !== 1 ? 's' : ''} ready` : ''}</strong>
+              {textareaTexts.length > 0 && (
                 <div style={{ marginTop: 8, color: 'var(--text-muted)' }}>
-                  {allImportTexts.slice(0, 3).map((t, i) => (
+                  {textareaTexts.slice(0, 3).map((t, i) => (
                     <div key={i} style={{ marginBottom: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {i + 1}. {t.slice(0, 80)}{t.length > 80 ? '…' : ''}
                     </div>
                   ))}
-                  {allImportTexts.length > 3 && (
-                    <div style={{ color: 'var(--text-muted)' }}>…and {allImportTexts.length - 3} more</div>
+                  {textareaTexts.length > 3 && (
+                    <div style={{ color: 'var(--text-muted)' }}>…and {textareaTexts.length - 3} more</div>
                   )}
                 </div>
               )}
@@ -987,25 +833,26 @@ export default function StemsPage() {
               </button>
               <button
                 onClick={handleImport}
-                disabled={importing || allImportTexts.length === 0}
+                disabled={importing || !hasImportInput}
                 style={{
                   padding: '8px 20px',
-                  background: importing || allImportTexts.length === 0 ? 'var(--text-disabled)' : '#2563eb',
+                  background: importing || !hasImportInput ? 'var(--text-disabled)' : '#2563eb',
                   color: '#fff',
                   border: 'none',
                   borderRadius: 6,
-                  cursor: importing || allImportTexts.length === 0 ? 'not-allowed' : 'pointer',
+                  cursor: importing || !hasImportInput ? 'not-allowed' : 'pointer',
                   fontWeight: 600,
                   fontSize: 13,
                 }}
               >
-                {importing ? 'Importing…' : `Import ${allImportTexts.length} stem${allImportTexts.length !== 1 ? 's' : ''}`}
+                {importing ? 'Importing…' : 'Import stems'}
               </button>
             </div>
           </div>
         </div>
       )}
     </main>
+    </WorkspaceShell>
   );
 }
 

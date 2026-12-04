@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Spatiotemporal Annotator",
+  title: "Spatio Temporal Labeling",
   description: "Annotate event and time spans with Allen's Interval Algebra relations",
 };
 

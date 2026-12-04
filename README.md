@@ -1,4 +1,4 @@
-# Spatiotemporal Annotation Tool
+# Spatio Temporal Labeling
 
 A web application for annotating text passages with Event and Time spans, visualizing them on a timeline, and computing Allen's Interval Algebra relations.
 
@@ -50,7 +50,7 @@ Open **http://localhost:3000**.
 The frontend proxies `/backend/*` to the API (see `next.config.ts`), so auth cookies stay first-party.
 
 **Backend (Render):** New → Blueprint → pick this repo. Render reads `render.yaml` and prompts for
-`DATABASE_URL`, `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`. Free services sleep after 15 min idle
+`DATABASE_URL`. Free services sleep after 15 min idle
 (first request takes ~1 min to wake).
 
 **Frontend (Vercel):** Import the repo, set Root Directory to `spatiotemporal-labeling`, and add env vars:

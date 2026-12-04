@@ -3,8 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/AuthContext';
-import { getBatchStem, listBatchSpans, getBatchMatrix, exportBatchStemJson, getStemReviews } from '@/lib/api';
-import { BatchStemDetail, BatchSpanOut, MatrixData, StemReview } from '@/lib/types';
+import { getBatchStemWorkspace, exportBatchStemJson } from '@/lib/api';
+import { BatchStemDetail, BatchSpanOut, MatrixData, StemReview, WorkspaceData } from '@/lib/types';
 import LabeledText from '@/components/LabeledText';
 import Timeline from '@/components/Timeline';
 import AllenMatrix from '@/components/AllenMatrix';

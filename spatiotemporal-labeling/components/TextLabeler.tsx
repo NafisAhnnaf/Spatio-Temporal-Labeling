@@ -1,38 +1,26 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { Span } from '@/lib/types';
+import { LabelType, Span } from '@/lib/types';
 import { getSegments } from './LabeledText';
 import { colorForSpan, colorForType } from '@/lib/spanColors';
 
 interface Props {
   stemText: string;
   spans: Span[];
-  onAddSpan: (labelType: 'Event' | 'Time', spanText: string, charStart: number, charEnd: number) => void;
+  onAddSpan: (
+    labelType: LabelType,
+    spanText: string,
+    charStart: number,
+    charEnd: number,
+    isPoint: boolean,
+  ) => void;
   onDeleteSpan: (spanId: number) => void;
-  onExtractEvents?: (text: string) => Promise<void>;
-  extracting?: boolean;
-  skippedCount?: number;
 }
-
-interface Segment {
-  text: string;
-  start: number;
-  end: number;
-  spans: Span[];
-}
-
-export default function TextLabeler({ stemText, spans, onAddSpan, onDeleteSpan, onExtractEvents, extracting = false, skippedCount = 0 }: Props) {
-  const [pendingType, setPendingType] = useState<'Event'>('Event');
-  const [hoveredSegment, setHoveredSegment] = useState<string | null>(null);
-
-  const handleExtract = useCallback(async () => {
-    if (!onExtractEvents) return;
-    await onExtractEvents(stemText);
-  }, [onExtractEvents, stemText]);
 
 function getStemCharOffset(container: HTMLElement, node: Node, offset: number): number {
-  const targetElement = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  const targetElement =
+    node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
   const segEl = targetElement?.closest('[data-segment-start]');
   if (segEl) {
     const segStart = parseInt(segEl.getAttribute('data-segment-start') || '0', 10);
@@ -41,9 +29,7 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
     const walker = document.createTreeWalker(stemSpan, NodeFilter.SHOW_TEXT);
     let curr = walker.nextNode();
     while (curr) {
-      if (curr === node) {
-        return segStart + charOffsetInSeg + offset;
-      }
+      if (curr === node) return segStart + charOffsetInSeg + offset;
       charOffsetInSeg += curr.nodeValue?.length || 0;
       curr = walker.nextNode();
     }
@@ -53,22 +39,33 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
   let totalChars = 0;
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
     acceptNode(n) {
-      if (n.parentElement?.closest('button') || n.parentElement?.closest('.hover-actions-dropdown')) {
+      if (
+        n.parentElement?.closest('button') ||
+        n.parentElement?.closest('.hover-actions-dropdown')
+      ) {
         return NodeFilter.FILTER_REJECT;
       }
       return NodeFilter.FILTER_ACCEPT;
-    }
+    },
   });
   let curr = walker.nextNode();
   while (curr) {
-    if (curr === node) {
-      return totalChars + offset;
-    }
+    if (curr === node) return totalChars + offset;
     totalChars += curr.nodeValue?.length || 0;
     curr = walker.nextNode();
   }
   return totalChars;
 }
+
+export default function TextLabeler({
+  stemText,
+  spans,
+  onAddSpan,
+  onDeleteSpan,
+}: Props) {
+  const [pendingType, setPendingType] = useState<LabelType>('Event');
+  const [pointMode, setPointMode] = useState(false);
+  const [hoveredSegment, setHoveredSegment] = useState<string | null>(null);
 
   const handleMouseUp = useCallback(() => {
     const selection = window.getSelection();
@@ -105,71 +102,67 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
     if (!spanText.trim()) return;
 
     selection.removeAllRanges();
-    onAddSpan(pendingType, spanText, charStart, charEnd);
-  }, [pendingType, onAddSpan, stemText]);
+    onAddSpan(pendingType, spanText, charStart, charEnd, pointMode);
+  }, [pendingType, pointMode, onAddSpan, stemText]);
 
   const segments = getSegments(stemText, spans);
 
-  const getHoverActions = (seg: Segment) => {
-    return seg.spans.map((s) => ({
-      id: s.id,
-      label: `${s.seq_label} (${s.label_type})`,
-      action: () => onDeleteSpan(s.id),
-    }));
-  };
-
   return (
     <div>
-      {/* Label type picker + Use LLM */}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 13, color: 'var(--text-muted)', alignSelf: 'center' }}>Label as:</span>
-        {(['Event'] as const).map(type => (
-          <button
-            key={type}
-            onClick={() => setPendingType(type)}
-            style={{
-              padding: '4px 14px',
-              borderRadius: 6,
-              border: `2px solid ${pendingType === type ? colorForType(type).border : 'var(--border-input)'}`,
-              background: pendingType === type ? colorForType(type).bg : 'var(--surface)',
-              color: pendingType === type ? colorForType(type).text : 'var(--text-primary)',
-              fontWeight: pendingType === type ? 600 : 400,
-              cursor: 'pointer',
-              fontSize: 13,
-            }}
-          >
-            {type}
-          </button>
-        ))}
-        {onExtractEvents && (
-          <button
-            onClick={handleExtract}
-            disabled={extracting || !stemText?.trim()}
-            style={{
-              padding: '4px 14px',
-              borderRadius: 6,
-              border: `1px solid ${extracting ? 'var(--text-disabled)' : 'var(--info-border)'}`,
-              background: extracting ? 'var(--text-disabled)' : 'var(--info-bg)',
-              color: extracting ? '#fff' : 'var(--info)',
-              fontWeight: 600,
-              cursor: extracting ? 'not-allowed' : 'pointer',
-              fontSize: 12,
-              opacity: !stemText?.trim() ? 0.5 : 1,
-            }}
-          >
-            {extracting ? 'Extracting…' : 'Detect Events only'}
-          </button>
-        )}
-        <span style={{ fontSize: 12, color: 'var(--text-disabled)', alignSelf: 'center', marginLeft: 4 }}>
+      {/* Label type picker */}
+      <div
+        style={{
+          display: 'flex',
+          gap: 8,
+          marginBottom: 12,
+          alignItems: 'center',
+          flexWrap: 'wrap',
+        }}
+      >
+        <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Label as:</span>
+        {(['Event', 'Time'] as const).map(type => {
+          const colors = colorForType(type);
+          return (
+            <button
+              key={type}
+              onClick={() => setPendingType(type)}
+              aria-pressed={pendingType === type}
+              style={{
+                padding: '4px 14px',
+                borderRadius: 6,
+                border: `2px solid ${pendingType === type ? colors.border : 'var(--border-input)'}`,
+                background: pendingType === type ? colors.bg : 'var(--surface)',
+                color: pendingType === type ? colors.text : 'var(--text-primary)',
+                fontWeight: pendingType === type ? 600 : 400,
+                cursor: 'pointer',
+                fontSize: 13,
+              }}
+            >
+              {type}
+            </button>
+          );
+        })}
+        <label
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 13,
+            color: 'var(--text-muted)',
+            marginLeft: 4,
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={pointMode}
+            onChange={e => setPointMode(e.target.checked)}
+          />
+          Point (single instant)
+        </label>
+        <span style={{ fontSize: 12, color: 'var(--text-disabled)', marginLeft: 4 }}>
           — select text below to label
         </span>
       </div>
-
-      {skippedCount > 0 && (
-        <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8, marginTop: -8 }}>
-          {skippedCount} span{skippedCount !== 1 ? 's' : ''} couldn{skippedCount === 1 ? '' : "'"}t be located and were skipped.
-        </p>
-      )}
 
       {/* Text display */}
       <div
@@ -186,7 +179,7 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
           background: 'var(--surface-alt)',
         }}
       >
-        {segments.map((seg) => {
+        {segments.map(seg => {
           if (seg.spans.length === 0) {
             return (
               <span
@@ -199,21 +192,22 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
               </span>
             );
           }
-          const s = seg.spans[0];
-          const colors = colorForSpan(s);
+
+          const primary = seg.spans[0];
+          const colors = colorForSpan(primary);
           const segKey = `${seg.start}-${seg.end}`;
           const isHovered = hoveredSegment === segKey;
-          const actions = getHoverActions(seg);
 
-            return (
-             <mark
+          return (
+            <mark
               key={segKey}
               data-segment-start={seg.start}
               data-segment-end={seg.end}
               onMouseEnter={() => setHoveredSegment(segKey)}
               onMouseLeave={() => setHoveredSegment(null)}
-              title={actions.length === 1 ? `${s.seq_label}: ${s.span_text}` : undefined}
-              data-badge={seg.spans.length === 1 ? s.seq_label : ''}
+              title={seg.spans
+                .map(s => `${s.seq_label} (${s.label_type}): ${s.span_text}`)
+                .join('\n')}
               style={{
                 background: colors.bg,
                 color: colors.text,
@@ -228,22 +222,45 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
               }}
             >
               <span data-stem-text="true">{seg.text}</span>
+              <span style={{ display: 'inline-flex', gap: 2, lineHeight: 1 }}>
+                {seg.spans.map(s => (
+                  <span
+                    key={s.id}
+                    style={{
+                      fontSize: 9,
+                      fontWeight: 700,
+                      padding: '1px 3px',
+                      borderRadius: 3,
+                      background: colors.border,
+                      color: '#fff',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {s.seq_label}
+                  </span>
+                ))}
+              </span>
               {isHovered && (
                 <span
+                  className="hover-actions-dropdown"
                   style={{
                     display: 'inline-flex',
-                    alignItems: 'center',
                     gap: 2,
-                    position: 'relative',
-                    verticalAlign: 'middle',
+                    marginLeft: 2,
                     lineHeight: 1,
                   }}
+                  onMouseDown={e => e.preventDefault()}
                 >
-                  {actions.length === 1 ? (
+                  {seg.spans.map(s => (
                     <button
-                      onClick={(e) => { e.stopPropagation(); actions[0].action(); }}
-                      onMouseDown={(e) => e.preventDefault()}
-                      title="Remove span"
+                      key={s.id}
+                      onClick={e => {
+                        e.stopPropagation();
+                        onDeleteSpan(s.id);
+                      }}
+                      onMouseDown={e => e.preventDefault()}
+                      title={`Remove ${s.seq_label}`}
+                      aria-label={`Remove ${s.seq_label}`}
                       style={{
                         border: 'none',
                         background: colors.border,
@@ -263,80 +280,7 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
                     >
                       ×
                     </button>
-                  ) : (
-                    <span
-                      style={{ position: 'relative', display: 'inline-flex' }}
-                      onMouseDown={(e) => e.preventDefault()}
-                    >
-                      <button
-                        title="Multiple labels here"
-                        style={{
-                          border: 'none',
-                          background: colors.border,
-                          color: '#fff',
-                          borderRadius: '50%',
-                          width: 14,
-                          height: 14,
-                          cursor: 'pointer',
-                          fontSize: 10,
-                          lineHeight: 1,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          padding: 0,
-                          flexShrink: 0,
-                        }}
-                      >
-                        …
-                      </button>
-                      <span
-                        style={{
-                          display: 'none',
-                          position: 'absolute',
-                          bottom: '100%',
-                          right: 0,
-                          background: '#1f2937',
-                          color: '#fff',
-                          borderRadius: 6,
-                          padding: '4px 0',
-                          minWidth: 140,
-                          boxShadow: '0 4px 12px rgba(0,0,0,0.25)',
-                          zIndex: 50,
-                          flexDirection: 'column',
-                          gap: 0,
-                        }}
-                        className="hover-actions-dropdown"
-                      >
-                        {actions.map((a) => (
-                          <button
-                            key={a.id}
-                            onClick={() => a.action()}
-                            style={{
-                              display: 'block',
-                              width: '100%',
-                              border: 'none',
-                              background: 'transparent',
-                              color: '#f3f4f6',
-                              cursor: 'pointer',
-                              fontSize: 12,
-                              textAlign: 'left',
-                              padding: '4px 10px',
-                            }}
-                            onMouseEnter={(ev) => {
-                              const btn = ev.currentTarget as HTMLButtonElement;
-                              if (btn) btn.style.background = '#374151';
-                            }}
-                            onMouseLeave={(ev) => {
-                              const btn = ev.currentTarget as HTMLButtonElement;
-                              if (btn) btn.style.background = 'transparent';
-                            }}
-                          >
-                            Remove {a.label}
-                          </button>
-                        ))}
-                      </span>
-                    </span>
-                  )}
+                  ))}
                 </span>
               )}
             </mark>
@@ -347,7 +291,14 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
       {/* Span list */}
       {spans.length > 0 && (
         <div style={{ marginTop: 12 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
+          <div
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: 'var(--text-muted)',
+              marginBottom: 6,
+            }}
+          >
             LABELED SPANS
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -367,12 +318,35 @@ function getStemCharOffset(container: HTMLElement, node: Node, offset: number): 
                     fontSize: 13,
                   }}
                 >
-                  <span style={{ fontWeight: 700, color: colors.text }}>{s.seq_label}</span>
-                  <span style={{ color: '#374151', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ fontWeight: 700, color: colors.text }}>
+                    {s.seq_label}
+                  </span>
+                  {s.is_point && (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 600,
+                        color: colors.text,
+                        opacity: 0.8,
+                      }}
+                    >
+                      point
+                    </span>
+                  )}
+                  <span
+                    style={{
+                      color: 'var(--text-primary)',
+                      maxWidth: 160,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
                     &ldquo;{s.span_text}&rdquo;
                   </span>
                   <button
                     onClick={() => onDeleteSpan(s.id)}
+                    aria-label={`Remove ${s.seq_label}`}
                     style={{
                       border: 'none',
                       background: 'none',

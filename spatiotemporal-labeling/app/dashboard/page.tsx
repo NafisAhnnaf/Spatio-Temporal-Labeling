@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { listBatches, getBatch, releaseBatch, rebookBatch, exportBatchCsv, exportBatchJson, exportBatchStemJson, getStemStats, getUserStemStats } from '@/lib/api';
 import { BatchOut, BatchDetailOut, StemStats, UserStemStatsResponse, UserStemStatItem } from '@/lib/types';
 import { useAuth } from '@/lib/AuthContext';
+import WorkspaceShell from '@/components/WorkspaceShell';
 
 function formatCountdown(seconds: number): string {
   if (seconds <= 0) return 'Expired';
@@ -36,7 +37,7 @@ function Countdown({ expiresAt }: { expiresAt: string }) {
 
 export default function DashboardPage() {
   const router = useRouter();
-  const { user, loading: authLoading, logout } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const [batches, setBatches] = useState<BatchOut[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -47,12 +48,24 @@ export default function DashboardPage() {
   const [stemStats, setStemStats] = useState<StemStats | null>(null);
   const [userStemStats, setUserStemStats] = useState<UserStemStatsResponse | null>(null);
   const [showAllUsers, setShowAllUsers] = useState(false);
+  // Synchronous mirror of `expanded` so async responses can detect that the
+  // user collapsed or switched batches while the request was in flight.
+  const expandedRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!authLoading && !user) {
       router.replace('/login');
     }
   }, [user, authLoading, router]);
+
+  const refreshStats = useCallback(async () => {
+    const [stats, uStats] = await Promise.all([
+      getStemStats().catch(() => null),
+      getUserStemStats().catch(() => null),
+    ]);
+    if (stats) setStemStats(stats);
+    if (uStats) setUserStemStats(uStats);
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -78,35 +91,51 @@ export default function DashboardPage() {
     return () => { cancelled = true; };
   }, [user]);
 
-  const handleLogout = async () => {
-    await logout();
-  };
-
   const handleRelease = async (id: number) => {
     if (!confirm('Release this lock? Stems will return to the pool immediately.')) return;
     try {
       await releaseBatch(id);
-      setBatches(prev => prev.map(b => b.id === id ? { ...b, status: 'released', expires_at: new Date().toISOString() } : b));
-      if (expanded === id) setExpanded(null);
+      setBatches(prev =>
+        prev.map(b =>
+          b.id === id
+            ? { ...b, status: 'released' as const, expires_at: new Date().toISOString() }
+            : b,
+        ),
+      );
+      if (expandedRef.current === id) {
+        expandedRef.current = null;
+        setExpanded(null);
+      }
+      setDetail(prev => (prev?.id === id ? null : prev));
+      void refreshStats();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to release.');
     }
   };
 
   const handleExpand = async (id: number) => {
-    if (expanded === id) {
+    if (expandedRef.current === id) {
+      expandedRef.current = null;
       setExpanded(null);
+      setDetail(null);
       return;
     }
+    // Switch the open panel immediately and clear the previous batch's detail
+    // so the new panel never renders stale data from another batch.
+    expandedRef.current = id;
+    setExpanded(id);
+    setDetail(null);
     setDetailLoading(true);
     try {
       const d = await getBatch(id);
+      // Ignore a response that arrived after the user collapsed or switched.
+      if (expandedRef.current !== id) return;
       setDetail(d);
-      setExpanded(id);
     } catch (e: unknown) {
+      if (expandedRef.current !== id) return;
       setError(e instanceof Error ? e.message : 'Failed to load batch detail.');
     } finally {
-      setDetailLoading(false);
+      if (expandedRef.current === id) setDetailLoading(false);
     }
   };
 
@@ -116,10 +145,18 @@ export default function DashboardPage() {
       const res = await rebookBatch(id);
       const now = Date.now();
       const newExpires = new Date(now + res.remaining_seconds * 1000).toISOString();
-      setBatches(prev => prev.map(b => b.id === id ? { ...b, expires_at: newExpires, rebook_count: b.rebook_count + 1 } : b));
-      if (detail && detail.id === id) {
-        setDetail({ ...detail, expires_at: newExpires, rebook_count: detail.rebook_count + 1 });
-      }
+      setBatches(prev =>
+        prev.map(b =>
+          b.id === id
+            ? { ...b, expires_at: newExpires, rebook_count: b.rebook_count + 1 }
+            : b,
+        ),
+      );
+      setDetail(prev =>
+        prev && prev.id === id
+          ? { ...prev, expires_at: newExpires, rebook_count: prev.rebook_count + 1 }
+          : prev,
+      );
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Re-book failed.';
       setError(msg);
@@ -136,87 +173,11 @@ export default function DashboardPage() {
   }
 
   return (
-    <main style={{ maxWidth: 960, margin: '0 auto', padding: '32px 20px', fontFamily: 'system-ui, sans-serif' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 32, gap: 24 }}>
-        <div>
-          <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0 }}>
-            Dashboard
-          </h1>
-          <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '4px 0 0' }}>
-            Welcome, {user?.username} {user?.role && user.role !== 'annotator' ? `(${user.role})` : ''}
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {(user?.role === 'reviewer' || user?.role === 'admin') && (
-            <button
-              onClick={() => router.push('/reviews')}
-              style={{
-                padding: '8px 16px',
-                background: '#8b5cf6',
-                color: '#fff',
-                border: 'none',
-                borderRadius: 6,
-                cursor: 'pointer',
-                fontWeight: 600,
-                fontSize: 13,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              📋 Review Queue
-            </button>
-          )}
-          <button
-            onClick={() => router.push('/completed')}
-            style={{
-              padding: '8px 16px',
-              background: '#16a34a',
-              color: '#fff',
-              border: 'none',
-              borderRadius: 6,
-              cursor: 'pointer',
-              fontWeight: 600,
-              fontSize: 13,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-            }}
-          >
-            ✓ Completed Stems
-          </button>
-          <button
-            onClick={() => router.push('/stems')}
-            style={{
-              padding: '8px 16px',
-              background: '#2563eb',
-              color: '#fff',
-              border: 'none',
-              borderRadius: 6,
-              cursor: 'pointer',
-              fontWeight: 600,
-              fontSize: 13,
-            }}
-          >
-            + Build Batch
-          </button>
-          <button
-            onClick={handleLogout}
-            style={{
-              padding: '8px 16px',
-              background: 'var(--surface)',
-              color: 'var(--text-primary)',
-              border: '1px solid var(--border-input)',
-              borderRadius: 6,
-              cursor: 'pointer',
-              fontWeight: 500,
-              fontSize: 13,
-            }}
-          >
-            Logout
-          </button>
-        </div>
-      </div>
+    <WorkspaceShell title="Dashboard">
+    <main className="workspace-page-content">
+      <p className="dashboard-welcome">
+        Welcome, {user?.username} {user?.role && user.role !== 'annotator' ? `· ${user.role}` : ''}
+      </p>
 
       {error && (
         <div style={{
@@ -236,20 +197,21 @@ export default function DashboardPage() {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16, marginBottom: 32 }}>
-        <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 20 }}>
+      <div className="dashboard-stats-grid">
+        <div className="dashboard-stat-card" style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 20 }}>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>My Batches</div>
           <div style={{ fontSize: 28, fontWeight: 700 }}>{batches.length}</div>
         </div>
-        <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 20 }}>
+        <div className="dashboard-stat-card" style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 20 }}>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>Active Locks</div>
           <div style={{ fontSize: 28, fontWeight: 700, color: '#f59e0b' }}>{activeBatches.length}</div>
         </div>
-        <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 20 }}>
+        <div className="dashboard-stat-card" style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 20 }}>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>Past / Released</div>
           <div style={{ fontSize: 28, fontWeight: 700 }}>{pastBatches.length}</div>
         </div>
         <div
+          className="dashboard-stat-card"
           onClick={() => router.push('/stems')}
           style={{
             background: 'var(--surface)',
@@ -270,7 +232,7 @@ export default function DashboardPage() {
             </div>
           )}
         </div>
-        <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 20 }}>
+        <div className="dashboard-stat-card" style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 20 }}>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 8 }}>My Stems Handled</div>
           <div style={{ fontSize: 28, fontWeight: 700, color: '#10b981' }}>
             {userStemStats ? userStemStats.my_stats.total : '…'}
@@ -283,6 +245,7 @@ export default function DashboardPage() {
         </div>
         {(user?.role === 'reviewer' || user?.role === 'admin') && (
           <div
+            className="dashboard-stat-card"
             onClick={() => router.push('/reviews')}
             style={{
               background: 'var(--surface)',
@@ -304,7 +267,7 @@ export default function DashboardPage() {
         <section style={{ marginBottom: 32 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
             <div>
-              <h2 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>User Stem Metrics</h2>
+              <h2 className="dashboard-section-title">Users &amp; Contributions</h2>
               <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '2px 0 0' }}>
                 Stems done + under review + in-lock per user
               </p>
@@ -498,15 +461,10 @@ export default function DashboardPage() {
                             <div>
                               <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
                                 <button
-                                  onClick={() => {
-                                    const first = detailData.stems?.[0];
-                                    if (first) {
-                                      router.push(`/batches/${detailData.id}`);
-                                    }
-                                  }}
+                                  onClick={() => router.push(`/batches/${detailData.id}`)}
                                   style={btnStyle('#2563eb', '#fff')}
                                 >
-                                  Open Annotator
+                                  Open Batch
                                 </button>
                                 <button
                                   onClick={() => handleRebook(detailData.id)}
@@ -546,7 +504,7 @@ export default function DashboardPage() {
                                   const isReviewer = (user?.role === 'reviewer' || user?.role === 'admin') && !isOwner;
                                   let badgeBg = 'var(--surface-alt)';
                                   let badgeColor = 'var(--text-muted)';
-                                  let statusLabel = bs.status.replace('_', ' ');
+                                  let statusLabel = bs.status.replace(/_/g, ' ');
 
                                   if (bs.status === 'done') {
                                     badgeBg = 'var(--success-bg)';
@@ -703,6 +661,7 @@ export default function DashboardPage() {
         </div>
       )}
     </main>
+    </WorkspaceShell>
   );
 }
 

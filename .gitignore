@@ -16,3 +16,8 @@ node_modules/
 
 
 bun.lock
+
+Stems/
+
+# Local chat history can contain credentials; keep database copies out of Git.
+docs/196d88ae-3187-4ac8-a319-9efe5d87f028.db

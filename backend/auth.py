@@ -1,24 +1,27 @@
 """
 Auth helpers: password hashing, session management, CSRF tokens, current-user dependency.
 """
-import os
 import secrets
-import hashlib
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import bcrypt
 from fastapi import HTTPException, Request, Response
 from fastapi.security import APIKeyCookie
-from pydantic import BaseModel
 
+from config import (
+    IS_PRODUCTION,
+    LOGIN_MAX_ATTEMPTS,
+    LOGIN_WINDOW_MINUTES,
+    SESSION_HOURS,
+)
 from database import get_pool
 
 _BCRYPT_IDENT = b"2b"
 
 SESSION_COOKIE = "session_token"
 CSRF_COOKIE = "csrf_token"
-SESSION_HOURS = 12
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +53,53 @@ def generate_csrf() -> str:
     return secrets.token_urlsafe(32)
 
 
-import time
+# ---------------------------------------------------------------------------
+# Login throttling
+# ---------------------------------------------------------------------------
+#
+# This is intentionally in-memory: it protects a single process from trivial
+# password guessing without adding a Redis dependency. If the API is scaled to
+# multiple workers, move this to the database or a shared cache.
+
+_LOGIN_ATTEMPTS: dict[tuple[str, str], list[float]] = {}
+_LOGIN_WINDOW_SECONDS = LOGIN_WINDOW_MINUTES * 60
+
+
+def _attempt_key(ip: str, email: str) -> tuple[str, str]:
+    return (ip or "unknown", (email or "").strip().lower())
+
+
+def _prune_attempts(key: tuple[str, str], now: float) -> list[float]:
+    attempts = [ts for ts in _LOGIN_ATTEMPTS.get(key, []) if now - ts < _LOGIN_WINDOW_SECONDS]
+    if attempts:
+        _LOGIN_ATTEMPTS[key] = attempts
+    else:
+        _LOGIN_ATTEMPTS.pop(key, None)
+    return attempts
+
+
+def check_login_allowed(ip: str, email: str) -> tuple[bool, int]:
+    """Return ``(allowed, retry_after_seconds)`` for a login attempt."""
+
+    now = time.monotonic()
+    attempts = _prune_attempts(_attempt_key(ip, email), now)
+    if len(attempts) < LOGIN_MAX_ATTEMPTS:
+        return True, 0
+    retry_after = max(1, int(_LOGIN_WINDOW_SECONDS - (now - attempts[0])))
+    return False, retry_after
+
+
+def record_login_failure(ip: str, email: str) -> None:
+    now = time.monotonic()
+    key = _attempt_key(ip, email)
+    attempts = _prune_attempts(key, now)
+    attempts.append(now)
+    _LOGIN_ATTEMPTS[key] = attempts
+
+
+def clear_login_failures(ip: str, email: str) -> None:
+    _LOGIN_ATTEMPTS.pop(_attempt_key(ip, email), None)
+
 
 # In-memory session cache: token -> (user_dict, session_dict, expire_monotonic)
 _SESSION_CACHE: dict[str, tuple[dict, dict, float]] = {}
@@ -77,6 +126,8 @@ async def create_session(user_id: int) -> tuple[str, str, datetime]:
     token = secrets.token_urlsafe(48)
     csrf_token = generate_csrf()
     expires_at = datetime.now(timezone.utc) + timedelta(hours=SESSION_HOURS)
+    # Opportunistic cleanup keeps the sessions table from growing forever.
+    await pool.execute("DELETE FROM auth_sessions WHERE expires_at <= now()")
     await pool.execute(
         "INSERT INTO auth_sessions (user_id, token, csrf_token, expires_at) VALUES ($1, $2, $3, $4)",
         user_id, token, csrf_token, expires_at
@@ -206,12 +257,11 @@ async def get_current_user_optional(request: Request) -> Optional[dict]:
 
 
 def set_session_cookies(response: Response, token: str, csrf_token: str) -> None:
-    is_prod = os.getenv("ENV", "").lower() == "production"
     response.set_cookie(
         SESSION_COOKIE,
         token,
         httponly=True,
-        secure=is_prod,
+        secure=IS_PRODUCTION,
         samesite="lax",
         max_age=SESSION_HOURS * 3600,
         path="/",
@@ -220,7 +270,7 @@ def set_session_cookies(response: Response, token: str, csrf_token: str) -> None
         CSRF_COOKIE,
         csrf_token,
         httponly=False,
-        secure=is_prod,
+        secure=IS_PRODUCTION,
         samesite="lax",
         max_age=SESSION_HOURS * 3600,
         path="/",

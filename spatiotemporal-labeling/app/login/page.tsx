@@ -68,7 +68,7 @@ export default function LoginPage() {
         padding: 32,
       }}>
         <h1 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4, textAlign: 'center' }}>
-          Spatiotemporal Annotator
+          Spatio Temporal Labeling
         </h1>
         <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 24, textAlign: 'center' }}>
           {mode === 'login' ? 'Sign in to annotate stems' : 'Create an account to get started'}

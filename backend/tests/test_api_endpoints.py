@@ -1,5 +1,4 @@
-"""
-Comprehensive end-to-end test suite for database-facing API endpoints and LLM integration.
+"""Comprehensive end-to-end test suite for database-facing API endpoints.
 Runs against the live backend at http://localhost:8000.
 """
 
@@ -15,7 +14,7 @@ BASE_URL = "http://localhost:8000"
 DB_URL = os.getenv("DATABASE_URL")
 
 async def run_all_tests():
-    print(f"=== Starting E2E API & LLM Tests against {BASE_URL} ===\n")
+    print(f"=== Starting E2E API Tests against {BASE_URL} ===\n")
 
     client = httpx.AsyncClient(base_url=BASE_URL, timeout=30.0)
 
@@ -240,65 +239,8 @@ async def run_all_tests():
         assert b_export_data["stems"][0]["batch_stem_id"] == batch_stem_id
         print("   ✓ Batch exported JSON verified with all stems included\n")
 
-        # -------------------------------------------------------------
-        # 5. LLM API Endpoints Testing
-        # -------------------------------------------------------------
-        print("5. Testing LLM Extraction Endpoints...")
-
-        # Test unauthenticated access is properly rejected with 401 or 403
-        unauth_events = await client.post("/api/extract-events", json={"text": "Alice woke up."})
-        assert unauth_events.status_code in (401, 403), f"Expected 401 or 403 for unauthenticated extract-events, got {unauth_events.status_code}"
-        print(f"   ✓ Unauthenticated /api/extract-events correctly rejected ({unauth_events.status_code})")
-
-        narrative = "On Saturday morning at 7 AM, John woke up. Thirty minutes later, he made breakfast. At 9 AM, he left the house."
-        print(f"   Calling /api/extract-events with narrative: '{narrative}'...")
-        events_res = await client.post(
-            "/api/extract-events",
-            headers=auth_headers,
-            json={"text": narrative}
-        )
-        assert events_res.status_code == 200, f"Extract events failed: {events_res.status_code} {events_res.text}"
-        events_data = events_res.json()
-        assert "events" in events_data and len(events_data["events"]) > 0
-        print(f"   ✓ LLM extracted {len(events_data['events'])} events:")
-        for ev in events_data["events"]:
-            print(f"       - \"{ev['span_text']}\" [{ev['char_start']}:{ev['char_end']}]")
-
-        # Test /api/llm-label-and-timeline on a fresh batch stem
-        print("\n   Testing /api/llm-label-and-timeline...")
-        llm_stem_text = "At dawn the rocket launched into orbit. Ten minutes later, the booster separated safely."
-        llm_import = await client.post("/stems/import", headers=auth_headers, json={"texts": [llm_stem_text]})
-        assert llm_import.status_code == 200
-        llm_stem_id = await conn.fetchval("SELECT id FROM stems WHERE text=$1", llm_stem_text)
-        
-        llm_batch = await client.post("/batches", headers=auth_headers, json={"name": f"LLM Batch {ts}", "stem_ids": [llm_stem_id]})
-        assert llm_batch.status_code == 201
-        llm_batch_id = llm_batch.json()["id"]
-        llm_bs_id = await conn.fetchval("SELECT id FROM batch_stems WHERE batch_id=$1 AND stem_id=$2", llm_batch_id, llm_stem_id)
-
-        llm_full_res = await client.post(
-            "/api/llm-label-and-timeline",
-            headers=auth_headers,
-            json={"batch_stem_id": llm_bs_id, "text": llm_stem_text}
-        )
-        assert llm_full_res.status_code == 200, f"llm_label_and_timeline failed: {llm_full_res.status_code} {llm_full_res.text}"
-        llm_full_data = llm_full_res.json()
-        assert len(llm_full_data["events"]) > 0
-        print(f"   ✓ LLM labeled events and set timeline positions successfully:")
-        for tu in llm_full_data["timeline_updated"]:
-            print(f"       - {tu['seq_label']}: \"{tu['span_text']}\" timeline [{tu['tl_start']} - {tu['tl_end']}]")
-
-        # Verify DB spans created by LLM have session_id=NULL and source='llm'
-        llm_created_spans = await conn.fetch("SELECT id, session_id, batch_stem_id, source FROM spans WHERE batch_stem_id=$1", llm_bs_id)
-        assert len(llm_created_spans) > 0
-        for lcs in llm_created_spans:
-            assert lcs["session_id"] is None
-            assert lcs["batch_stem_id"] == llm_bs_id
-            assert lcs["source"] == "llm"
-        print("   ✓ Verified LLM spans in database adhere to normalized schema (session_id=NULL, source='llm')")
-
         print("\n=======================================================")
-        print("🎉 ALL API & LLM TESTS COMPLETED AND PASSED WITH 100% SUCCESS!")
+        print("🎉 ALL API TESTS COMPLETED AND PASSED WITH 100% SUCCESS!")
         print("=======================================================\n")
 
         await conn.close()

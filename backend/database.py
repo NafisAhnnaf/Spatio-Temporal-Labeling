@@ -1,27 +1,34 @@
-"""
-NeonDB (Postgres) async connection pool.
-Reads DATABASE_URL from environment/.env file.
-"""
+"""NeonDB (Postgres) async connection pool."""
 
-import os
+from __future__ import annotations
+
 import asyncpg
-from dotenv import load_dotenv
 
-load_dotenv()
+from config import (
+    DATABASE_URL,
+    DB_COMMAND_TIMEOUT,
+    DB_POOL_MAX,
+    DB_POOL_MIN,
+)
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-
-_pool = None
+_pool: asyncpg.Pool | None = None
 
 
 async def get_pool() -> asyncpg.Pool:
     global _pool
     if _pool is None:
-        _pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10)
+        if not DATABASE_URL:
+            raise RuntimeError("DATABASE_URL is not set")
+        _pool = await asyncpg.create_pool(
+            DATABASE_URL,
+            min_size=DB_POOL_MIN,
+            max_size=DB_POOL_MAX,
+            command_timeout=DB_COMMAND_TIMEOUT,
+        )
     return _pool
 
 
-async def close_pool():
+async def close_pool() -> None:
     global _pool
     if _pool:
         await _pool.close()
