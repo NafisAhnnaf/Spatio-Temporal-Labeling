@@ -56,7 +56,15 @@ async def lifespan(app: FastAPI):
     await close_pool()
 
 
-app = FastAPI(title="Spatiotemporal Annotator API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(
+    title="Spatiotemporal Annotator API",
+    version="1.0.0",
+    lifespan=lifespan,
+    # Vercel's injected logger has an incompatible signature with FastAPI's
+    # native OpenTelemetry logger provider. Keep request logging in Vercel's
+    # runtime and disable only FastAPI's telemetry logger integration.
+    telemetry={"logs": False},
+)
 
 app.add_middleware(
     CORSMiddleware,
